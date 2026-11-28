@@ -589,7 +589,9 @@ function jsonCached(req, res, obj) {
   const body = Buffer.from(JSON.stringify(obj));
   const etag = '"' + crypto.createHash('sha1').update(body).digest('base64') + '"';
   if (req.headers['if-none-match'] === etag) {
-    res.writeHead(304, { 'ETag': etag, 'Cache-Control': 'no-cache' });
+    /* the build goes on a 304 too: the browser keeps the cached reply's headers
+       otherwise, and an old build number there made the app say "updated" forever */
+    res.writeHead(304, { 'ETag': etag, 'Cache-Control': 'no-cache', 'X-App-Build': APP_BUILD });
     return res.end();
   }
   return sendBody(req, res, 200, body, 'application/json', { 'ETag': etag, 'Cache-Control': 'no-cache' });

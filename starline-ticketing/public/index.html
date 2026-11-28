@@ -976,7 +976,7 @@ async function api(path, method='GET', body, opts){
   const r = await fetch(path, {
     method,
     signal: (window.AbortSignal && AbortSignal.timeout) ? AbortSignal.timeout(opts.timeout || 180000) : undefined,
-    cache: opts.etag ? 'no-store' : undefined,
+    cache: 'no-store',      // never a cached reply: its old build number looked like an update
     headers: Object.assign(
       {'Content-Type':'application/json', 'X-App-Build': APP_BUILD},
       TOKEN?{Authorization:'Bearer '+TOKEN}:{},
