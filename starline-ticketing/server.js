@@ -311,6 +311,7 @@ function hasValueSrv(d, f) {
   }
   if (v == null || (typeof v === 'string' && v.trim() === '')) return false;
   if (f.type === 'photo') return !!(v && typeof v === 'object' && v.img);
+  if (f.type === 'map_nap') return !!d.nap_device_id;
   if (f.type === 'gps') return !!(v && v.lat != null && v.lng != null);
   if (f.type === 'items_used') return Array.isArray(v) && v.length > 0;
   return true;
@@ -855,13 +856,24 @@ async function pushNapInstall(t) {
   try {
     /* Survey of an existing box: if the map already has a box by this name, it is the
        same box — keep the map's one rather than planting a second pin. */
-    if (t.type === 'nap_survey' && !prior.deviceId) {
-      const want = String(d.nap_id || '').trim().toUpperCase();
-      const out = await ftthCall('GET', '/api/nap-candidates?q=' + encodeURIComponent(want));
-      const hit = (out.naps || []).find(n => String(n.name || '').trim().toUpperCase() === want || String(n.area || '').trim().toUpperCase() === want);
-      if (hit) {
-        t.ftthSync = { state: 'done', at: Date.now(), deviceId: hit.id, deviceName: hit.name, created: false, alreadyThere: true,
-          message: `"${hit.name}" is already on the map — not added again (check its position against this job's GPS)` };
+    /* Survey: the box is ON the map (picked from it; older jobs matched by name).
+       The map box gets the surveyed post's GPS and is marked active — no second pin. */
+    if (t.type === 'nap_survey') {
+      let devId = d.nap_device_id || prior.deviceId || '';
+      if (!devId) {
+        const want = String(d.nap_id || '').trim().toUpperCase();
+        const out = await ftthCall('GET', '/api/nap-candidates?q=' + encodeURIComponent(want));
+        const hit = (out.naps || []).find(n => String(n.name || '').trim().toUpperCase() === want || String(n.area || '').trim().toUpperCase() === want);
+        if (hit) devId = hit.id;
+      }
+      if (devId) {
+        const loc = d.location || {};
+        const body = { status: 'active' };
+        if (loc.lat != null && loc.lng != null) { body.lat = loc.lat; body.lng = loc.lng; }
+        const r = await ftthCall('PATCH', '/api/devices/' + encodeURIComponent(devId), body);
+        const dev = r.device || {};
+        t.ftthSync = { state: 'done', at: Date.now(), deviceId: devId, deviceName: dev.name || d.nap_id, created: false, alreadyThere: true,
+          message: `"${dev.name || d.nap_id}" on the map: ${body.lat != null ? 'moved to the surveyed post GPS and ' : ''}marked active` };
         return saveDB();
       }
     }
@@ -2407,7 +2419,8 @@ const server = http.createServer(async (req, res) => {
           });
           if (isNapJob(t)) napDerive(incoming);
           /* a surveyed box is named in the field, so its billing area waits for the office */
-          if (t.type === 'nap_survey') incoming.nap_unplanned = true;
+          /* picked from the map: the map's name goes to billing as it is; a typed name (old app) waits for the office */
+          if (t.type === 'nap_survey') incoming.nap_unplanned = !incoming.nap_device_id;
           /* the colour split is the record; the plain total follows it */
           if (incoming.connectors_blue !== undefined || incoming.connectors_green !== undefined) {
             incoming.connectors_blue = Math.max(0, parseInt(incoming.connectors_blue) || 0);

@@ -1254,9 +1254,10 @@ const WORKFLOWS = {
   ],
   nap_survey: [
     { key:'napbox', title:'1. The NAP Box',
-      desc:'Type the box name exactly as written on its tag, pick the cassette inside, then take a photo of the box with its tagging and of the power meter reading at the box. Time and GPS are stamped on the photos automatically.',
+      desc:'Pick this box from the FTTH map (nearest boxes are listed first — check the name against its tag), pick the cassette inside, then take a photo of the box with its tagging and of the power meter reading at the box. Time and GPS are stamped on the photos automatically.',
       fields:[
-        {k:'nap_id', type:'text', label:'NAP Box Name (as on its tag)', req:true, placeholder:'e.g. TUNGKIL-LCP1-SUB1-NAP2'},
+        /* never typed: a typed name ("WARD2NAP3") planted a second box on the map */
+        {k:'nap_id', type:'map_nap', label:'Which NAP Box is this? (from the FTTH map)', req:true},
         {k:'nap_cassette', type:'select', label:'Cassette Inside the Box', req:true, options:['4-port cassette (1:4)','8-port cassette (1:8)','16-port cassette (1:16)','FBT cassette (15/85 + 1:8)']},
         {k:'nap_box_photo', type:'photo', label:'Photo of the NAP Box with its Tagging', req:true, autogps:true},
         {k:'nap_reading', type:'number', label:'Reading at the NAP Box (dBm)', req:true, placeholder:'e.g. -18.5', step:'0.1'},
@@ -1766,6 +1767,45 @@ function go(tab){
   else if(tab==='naps'){ show('viewNapSurvey'); renderNapSurvey(); ticketsEtag = null; refreshTickets(true).then(()=>{ if(currentView==='viewNapSurvey') renderNapSurvey(); }).catch(()=>{}); }
   renderNav();
 }
+/* ---- NAP survey: pick the box from the FTTH map ---- */
+let _mnTimer = null, _mnSeq = 0, _mnPos = null, _mnHits = [];
+function searchMapNap(first){
+  clearTimeout(_mnTimer);
+  _mnTimer = setTimeout(async ()=>{
+    const out = document.getElementById('mapNapOut'); if(!out) return;
+    const seq = ++_mnSeq;
+    if(!_mnPos && navigator.geolocation){
+      _mnPos = await new Promise(res=>navigator.geolocation.getCurrentPosition(p=>res({lat:p.coords.latitude,lng:p.coords.longitude}), ()=>res(null), {enableHighAccuracy:true, maximumAge:0, timeout:8000}));
+    }
+    const q = ((document.getElementById('mapNapQ')||{}).value||'').trim();
+    const qs = new URLSearchParams(); if(q) qs.set('q', q); if(_mnPos){ qs.set('lat', _mnPos.lat); qs.set('lng', _mnPos.lng); }
+    try{
+      const d = await api('/api/ftth/naps?'+qs.toString());
+      if(seq !== _mnSeq) return;
+      _mnHits = (d.naps||[]).filter(n=>!n.type || n.type==='NAP').slice(0, 12);
+      if(!_mnHits.length){ out.innerHTML = '<div class="tmeta">No box by that name on the map.</div>'; return; }
+      out.innerHTML = (q?'':'<div class="tmeta" style="margin:2px 0 6px"><b>Nearest boxes</b></div>') + _mnHits.map((n,i)=>`
+        <button type="button" class="lookup-row" onclick="pickMapNap(${i})">
+          <span class="lr-name">${esc(n.name)} ${n.status && n.status!=='active' ? '<span class="pp-tag pp-dis">'+esc(n.status)+'</span>' : ''}</span>
+          <span class="tmeta">${n.distance_m!=null ? Math.round(n.distance_m)+' m away' : ''}${n.area && n.area!==n.name ? ' · '+esc(n.area) : ''}</span>
+        </button>`).join('');
+    }catch(e){ if(seq===_mnSeq) out.innerHTML = `<div class="ctx-warn">The FTTH map is unavailable — ${esc(e.message)}. Try again in a moment.</div>`; }
+  }, first ? 0 : 300);
+}
+function pickMapNap(i){
+  const t = byId(currentId); const n = _mnHits[i]; if(!t || !n) return;
+  collectStep();
+  t.data.nap_id = n.name; t.data.nap_device_id = n.id; t.data.nap_device_status = n.status || '';
+  delete t.data.nap_unplanned;
+  persist(t); renderTicket();
+}
+function clearMapNap(){
+  const t = byId(currentId); if(!t) return;
+  collectStep();
+  delete t.data.nap_id; delete t.data.nap_device_id; delete t.data.nap_device_status;
+  persist(t); renderTicket();
+}
+
 /* ---- NAP survey tab ---- */
 function napSurveyState(t){
   if(t.status!=='completed') return `<span class="badge b-progress">${t.status==='open'?'not started':'in progress'}</span>`;
@@ -1901,6 +1941,7 @@ function hasValue(t, f){
   const v = t.data[f.k];
   if(v==null || v==='') return false;
   if(f.type==='photo') return !!(v && v.img);
+  if(f.type==='map_nap') return !!t.data.nap_device_id;
   if(f.type==='gps') return !!(v && v.lat!=null && v.lng!=null);
   if(f.type==='items_used') return Array.isArray(v) && v.length>0;
   if(f.type==='fic'){
@@ -2450,6 +2491,7 @@ function renderTicket(){
       ${isLast&&!allDone?'<div class="tmeta" style="margin-top:8px;color:var(--danger)">Finish all required (*) items in every step to complete the job.</div>':''}
     </div>`;
   if(document.getElementById('napPickWrap')) loadNapPicker();
+  if(document.getElementById('mapNapOut')) searchMapNap(true);
   if(document.getElementById('planMap')) loadPlannedMap();
   if(document.getElementById('feederPickWrap')) loadFeederPicker();
   renderSummary(t, 'summaryArea');
@@ -2550,7 +2592,7 @@ function collectStep(){
   const s = getWorkflow(t)[t.step];
   if(!s) return;
   s.fields.forEach(f=>{
-    if(f.type==='photo'||f.type==='signature'||f.type==='nap_picker'||f.type==='feeder_picker'||f.type==='pppoe_link') return;
+    if(f.type==='photo'||f.type==='signature'||f.type==='nap_picker'||f.type==='feeder_picker'||f.type==='pppoe_link'||f.type==='map_nap') return;
     if(f.type==='gps'){
       const lat=document.getElementById('f_'+f.k+'_lat'), lng=document.getElementById('f_'+f.k+'_lng');
       if(lat&&lng&&lat.value&&lng.value){
@@ -2619,7 +2661,7 @@ function finishTicket(){
   if(t.type==='nap_install' && String(t.data.nap_layout||'').startsWith('Sub-main') && parseInt(t.data.nap_ports,10) < 2){
     alert('A Sub-main box needs its first cassette size (usually 4) under Box Size.'); renderTicket(); return;
   }
-  if(((t.type==='nap_install' && t.data.nap_unplanned) || t.type==='nap_survey') && t.data.nap_id){
+  if(t.type==='nap_install' && t.data.nap_unplanned && t.data.nap_id){
     t.data.nap_id = String(t.data.nap_id).trim().toUpperCase().replace(/\s+/g,'');
     if(!napNameOk(t.data.nap_id) && !confirm('"'+t.data.nap_id+'" does not follow the naming rule (e.g. TUNGKIL-LCP1-SUB1-NAP2).\n\nThe office will correct it before it reaches billing. Complete anyway?')){ renderTicket(); return; }
   }
@@ -2693,6 +2735,15 @@ function renderField(t,f){
         <div><label style="margin-top:0;text-transform:none">🟢 Green (pcs)</label><input type="number" inputmode="numeric" min="0" step="1" id="f_connectors_green" value="${esc(val('green'))}" placeholder="0"></div>
       </div>
       <p class="hint">${old?'Entered before colours were tracked: '+esc(d.connectors)+' pcs. Enter the colours to replace it. ':''}${USER && USER.role==='tech' ? 'You have '+ficText(USER.inv,false)+'. ' : ''}Taken from your stock when the job is completed.</p>`;
+  }
+  if(f.type==='map_nap'){
+    const chosen = t.data.nap_device_id
+      ? `<div class="nap-chosen">📍 ${esc(t.data.nap_id||'')} <span class="tmeta">— on the map${t.data.nap_device_status?' ('+esc(t.data.nap_device_status)+')':''}</span>
+           <button type="button" class="linked-x" title="Pick a different box" onclick="clearMapNap()">✕</button></div>` : '';
+    return `<label>${f.label}${reqMark}</label>${chosen}
+      <input type="text" id="mapNapQ" placeholder="Search the map, e.g. WARD2-NAP3" oninput="searchMapNap()" autocomplete="off">
+      <div id="mapNapOut" class="lookup-out"><div class="tmeta">Loading the nearest boxes…</div></div>
+      <div class="tmeta">Not in the list? Do not type a name — call the office to add the box on the FTTH map first.</div>`;
   }
   if(f.type==='pppoe_link'){
     const linked = t.pppoeUsername
@@ -3169,7 +3220,7 @@ function startMyPosition(){
     if(!_meMarker || !_planMap.hasLayer(_meMarker)) _meMarker = L.marker(ll,{icon:L.divIcon({className:'',html:'<div class="me-dot"></div>',iconAnchor:[7,7]})}).addTo(_planMap).bindTooltip('You');
     else _meMarker.setLatLng(ll);
     renderPlanList(); updatePlanDistance();
-  }, ()=>{}, { enableHighAccuracy:true, maximumAge:10000, timeout:20000 });
+  }, ()=>{}, { enableHighAccuracy:true, maximumAge:0, timeout:20000 });
 }
 function renderPlanList(){
   const box = document.getElementById('planList'); if(!box || !_planData) return;
@@ -4121,11 +4172,30 @@ function savePhoto(key, img, autogps){
     if(def) cur.data[def.setsGps] = { lat:+pn.coords.latitude.toFixed(6), lng:+pn.coords.longitude.toFixed(6), acc:d.acc, src:'photo', at:Date.now() };
     persist(cur); renderTicket();
   };
+  /* Only a FRESH fix counts. The phone happily hands back the last position it had —
+     on 28 Nov a survey at WARD2-NAP4 got the GPS of WARD2-NAP5 (visited 3 minutes
+     before, 190 m away) and a reading photo got the previous box's position. So: ask
+     for new fixes for up to 25 s, ignore any older than 30 s, keep the best,
+     stop early once it is within 15 m. No fresh fix → no GPS (retake outdoors),
+     never an old one. */
   if(autogps && navigator.geolocation){
-    navigator.geolocation.getCurrentPosition(stampGps, ()=>{
-      /* first attempt failed — retry once with relaxed accuracy so the photo still gets GPS */
-      navigator.geolocation.getCurrentPosition(stampGps, ()=>{}, {enableHighAccuracy:false, timeout:15000, maximumAge:60000});
-    }, {enableHighAccuracy:true, timeout:10000});
+    const since = Date.now() - 30000;      // a few seconds old is a live fix; the bad ones were minutes old
+    let best = null, finished = false, wid = null;
+    const finish = ()=>{
+      if(finished) return; finished = true;
+      if(wid!=null) navigator.geolocation.clearWatch(wid);
+      clearTimeout(tm);
+      if(best) return stampGps(best);
+      const cur = byId(t.id), d = cur && cur.data && cur.data[key];
+      if(d){ d.gpsFail = true; persist(cur); renderTicket(); }
+      alert('No fresh GPS fix for this photo. Step outside / away from walls and take the photo again.');
+    };
+    const tm = setTimeout(finish, 25000);
+    wid = navigator.geolocation.watchPosition(pn=>{
+      if(pn.timestamp && pn.timestamp < since) return;        // an old, remembered position
+      if(!best || pn.coords.accuracy < best.coords.accuracy) best = pn;
+      if(pn.coords.accuracy <= 15) finish();
+    }, ()=>{}, {enableHighAccuracy:true, maximumAge:0, timeout:25000});
   }
 }
 
