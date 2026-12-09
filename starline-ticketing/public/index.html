@@ -1767,42 +1767,81 @@ function go(tab){
   else if(tab==='naps'){ show('viewNapSurvey'); renderNapSurvey(); ticketsEtag = null; refreshTickets(true).then(()=>{ if(currentView==='viewNapSurvey') renderNapSurvey(); }).catch(()=>{}); }
   renderNav();
 }
-/* ---- NAP survey: pick the box from the FTTH map ---- */
-let _mnTimer = null, _mnSeq = 0, _mnPos = null, _mnHits = [];
-function searchMapNap(first){
-  clearTimeout(_mnTimer);
-  _mnTimer = setTimeout(async ()=>{
-    const out = document.getElementById('mapNapOut'); if(!out) return;
-    const seq = ++_mnSeq;
-    if(!_mnPos && navigator.geolocation){
-      _mnPos = await new Promise(res=>navigator.geolocation.getCurrentPosition(p=>res({lat:p.coords.latitude,lng:p.coords.longitude}), ()=>res(null), {enableHighAccuracy:true, maximumAge:0, timeout:8000}));
-    }
-    const q = ((document.getElementById('mapNapQ')||{}).value||'').trim();
-    const qs = new URLSearchParams(); if(q) qs.set('q', q); if(_mnPos){ qs.set('lat', _mnPos.lat); qs.set('lng', _mnPos.lng); }
-    try{
-      const d = await api('/api/ftth/naps?'+qs.toString());
-      if(seq !== _mnSeq) return;
-      _mnHits = (d.naps||[]).filter(n=>!n.type || n.type==='NAP').slice(0, 12);
-      if(!_mnHits.length){ out.innerHTML = '<div class="tmeta">No box by that name on the map.</div>'; return; }
-      out.innerHTML = (q?'':'<div class="tmeta" style="margin:2px 0 6px"><b>Nearest boxes</b></div>') + _mnHits.map((n,i)=>`
-        <button type="button" class="lookup-row" onclick="pickMapNap(${i})">
-          <span class="lr-name">${esc(n.name)} ${n.status && n.status!=='active' ? '<span class="pp-tag pp-dis">'+esc(n.status)+'</span>' : ''}</span>
-          <span class="tmeta">${n.distance_m!=null ? Math.round(n.distance_m)+' m away' : ''}${n.area && n.area!==n.name ? ' · '+esc(n.area) : ''}</span>
-        </button>`).join('');
-    }catch(e){ if(seq===_mnSeq) out.innerHTML = `<div class="ctx-warn">The FTTH map is unavailable — ${esc(e.message)}. Try again in a moment.</div>`; }
-  }, first ? 0 : 300);
+/* ---- NAP survey: pick the box ON THE FTTH MAP ---- */
+let _mnMap = null, _mnLayer = null, _mnBoxes = [], _mnMe = null, _mnMeMarker = null, _mnWatch = null, _mnOpen = null;
+async function loadMapNapMap(){
+  const t = byId(currentId); const el = document.getElementById('mapNapMap');
+  if(!t || !el || typeof L==='undefined') return;
+  if(_mnMap){ try{ _mnMap.off(); _mnMap.remove(); }catch(e){} _mnMap = null; }
+  _mnMap = L.map(el, { zoomAnimation:false }).setView([10.245, 123.79], 16);
+  const street = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom:20, maxNativeZoom:19, attribution:'&copy; OpenStreetMap' });
+  const sat = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom:20, maxNativeZoom:18, attribution:'Imagery &copy; Esri' });
+  street.addTo(_mnMap);
+  L.control.layers({ 'Street': street, 'Satellite': sat }, null, { position:'topright' }).addTo(_mnMap);
+  _mnLayer = L.layerGroup().addTo(_mnMap);
+  try{
+    const d = await api('/api/ftth/naps');
+    _mnBoxes = (d.naps||[]).filter(n=>(!n.type || n.type==='NAP') && n.lat!=null && n.lng!=null);
+  }catch(e){
+    el.style.display='none';
+    document.getElementById('mapNapInfo').innerHTML = `<div class="ctx-warn">The FTTH map is unavailable — ${esc(e.message)}. Try again in a moment.</div>`;
+    return;
+  }
+  drawMapNapPins();
+  const sel = _mnBoxes.find(n=>n.id===t.data.nap_device_id);
+  if(sel) _mnMap.setView([sel.lat, sel.lng], 18);
+  else if(_mnBoxes.length) _mnMap.fitBounds(_mnBoxes.map(n=>[n.lat,n.lng]), { padding:[20,20], maxZoom:17 });
+  /* where the technician is, so they can see which box they are standing at */
+  if(_mnWatch!=null && navigator.geolocation) navigator.geolocation.clearWatch(_mnWatch);
+  let centred = !!sel;
+  if(navigator.geolocation) _mnWatch = navigator.geolocation.watchPosition(p=>{
+    if(!_mnMap) return;
+    _mnMe = { lat:p.coords.latitude, lng:p.coords.longitude, acc:p.coords.accuracy };
+    const ll = [_mnMe.lat, _mnMe.lng];
+    if(!_mnMeMarker || !_mnMap.hasLayer(_mnMeMarker)) _mnMeMarker = L.marker(ll,{icon:L.divIcon({className:'',html:'<div class="me-dot"></div>',iconAnchor:[7,7]}), interactive:false}).addTo(_mnMap);
+    else _mnMeMarker.setLatLng(ll);
+    if(!centred){ centred = true; _mnMap.setView(ll, 18); }
+    if(_mnOpen) showMapNapInfo(_mnOpen);
+  }, ()=>{}, { enableHighAccuracy:true, maximumAge:0, timeout:20000 });
 }
-function pickMapNap(i){
-  const t = byId(currentId); const n = _mnHits[i]; if(!t || !n) return;
+function drawMapNapPins(){
+  const t = byId(currentId); if(!t || !_mnLayer) return;
+  _mnLayer.clearLayers();
+  _mnBoxes.forEach(n=>{
+    const chosen = n.id===t.data.nap_device_id, open = n.id===_mnOpen;
+    const colour = chosen ? '#d9b345' : (n.status==='active' ? '#16a34a' : '#ea580c');
+    const m = L.circleMarker([n.lat,n.lng], { radius: chosen||open ? 11 : 8, color: open ? '#12304a' : '#fff', weight: open ? 3 : 2, fillColor: colour, fillOpacity: 1 })
+      .addTo(_mnLayer).bindTooltip(esc(n.name), { direction:'top', offset:[0,-8], permanent: chosen || open });
+    m.on('click', ()=>{ _mnOpen = n.id; drawMapNapPins(); showMapNapInfo(n.id); });
+  });
+}
+function showMapNapInfo(id){
+  const n = _mnBoxes.find(x=>x.id===id); const box = document.getElementById('mapNapInfo'); if(!n || !box) return;
+  const t = byId(currentId);
+  const far = _mnMe ? Math.round(metres(_mnMe, n)) : null;
+  const chosen = t && t.data.nap_device_id===n.id;
+  box.innerHTML = `<div class="card compact" style="margin-top:6px">
+    <div style="display:flex;justify-content:space-between;gap:8px;align-items:center">
+      <div><b>${esc(n.name)}</b> <span class="tmeta">${esc(n.status||'')}</span>
+        <div class="tmeta">${far!=null ? (far<=60 ? '✔ '+far+' m from you' : '⚠ '+far+' m from you — are you at this box?') : 'your position is not known yet'}</div></div>
+      ${chosen ? '<span class="badge b-done">chosen</span>' : `<button class="btn btn-primary btn-sm" onclick="pickMapNap('${esc(n.id)}')">This is the box</button>`}
+    </div></div>`;
+}
+function pickMapNap(id){
+  const t = byId(currentId); const n = _mnBoxes.find(x=>x.id===id); if(!t || !n) return;
+  const far = _mnMe ? Math.round(metres(_mnMe, n)) : null;
+  if(far!=null && far>100 && !confirm(n.name+' is '+far+' m from where you are standing.\n\nOnly choose it if you are really at this box (check the tag). Choose it?')) return;
   collectStep();
   t.data.nap_id = n.name; t.data.nap_device_id = n.id; t.data.nap_device_status = n.status || '';
   delete t.data.nap_unplanned;
+  _mnOpen = n.id;
   persist(t); renderTicket();
 }
 function clearMapNap(){
   const t = byId(currentId); if(!t) return;
   collectStep();
   delete t.data.nap_id; delete t.data.nap_device_id; delete t.data.nap_device_status;
+  _mnOpen = null;
   persist(t); renderTicket();
 }
 
@@ -2491,7 +2530,7 @@ function renderTicket(){
       ${isLast&&!allDone?'<div class="tmeta" style="margin-top:8px;color:var(--danger)">Finish all required (*) items in every step to complete the job.</div>':''}
     </div>`;
   if(document.getElementById('napPickWrap')) loadNapPicker();
-  if(document.getElementById('mapNapOut')) searchMapNap(true);
+  if(document.getElementById('mapNapMap')) loadMapNapMap();
   if(document.getElementById('planMap')) loadPlannedMap();
   if(document.getElementById('feederPickWrap')) loadFeederPicker();
   renderSummary(t, 'summaryArea');
@@ -2737,13 +2776,16 @@ function renderField(t,f){
       <p class="hint">${old?'Entered before colours were tracked: '+esc(d.connectors)+' pcs. Enter the colours to replace it. ':''}${USER && USER.role==='tech' ? 'You have '+ficText(USER.inv,false)+'. ' : ''}Taken from your stock when the job is completed.</p>`;
   }
   if(f.type==='map_nap'){
+    /* Chosen ON THE MAP, never from a list of names: the technician looks at where the
+       boxes are, taps the one in front of them, checks the name against its tag. */
     const chosen = t.data.nap_device_id
-      ? `<div class="nap-chosen">📍 ${esc(t.data.nap_id||'')} <span class="tmeta">— on the map${t.data.nap_device_status?' ('+esc(t.data.nap_device_status)+')':''}</span>
-           <button type="button" class="linked-x" title="Pick a different box" onclick="clearMapNap()">✕</button></div>` : '';
+      ? `<div class="nap-chosen">📍 ${esc(t.data.nap_id||'')} <span class="tmeta">— ${t.data.nap_device_status?esc(t.data.nap_device_status)+' ':''}box on the FTTH map</span>
+           <button type="button" class="linked-x" title="Choose a different box" onclick="clearMapNap()">✕</button></div>`
+      : `<div class="tmeta">Tap the box you are standing at on the map (blue dot = you), check the name against its tag, then tap <b>This is the box</b>.</div>`;
     return `<label>${f.label}${reqMark}</label>${chosen}
-      <input type="text" id="mapNapQ" placeholder="Search the map, e.g. WARD2-NAP3" oninput="searchMapNap()" autocomplete="off">
-      <div id="mapNapOut" class="lookup-out"><div class="tmeta">Loading the nearest boxes…</div></div>
-      <div class="tmeta">Not in the list? Do not type a name — call the office to add the box on the FTTH map first.</div>`;
+      <div id="mapNapMap" class="plan-map" style="height:360px"></div>
+      <div id="mapNapInfo"></div>
+      <div class="tmeta" style="margin-top:4px"><span style="color:#16a34a">●</span> active <span style="color:#ea580c;margin-left:8px">●</span> planned <span style="color:#d9b345;margin-left:8px">●</span> chosen · Not on the map? Do not type a name — ask the office to add it on the FTTH map first.</div>`;
   }
   if(f.type==='pppoe_link'){
     const linked = t.pppoeUsername
