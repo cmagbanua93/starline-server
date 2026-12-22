@@ -282,6 +282,36 @@ const PHOTO_LABEL = { arrival_photo: 'Arrival Photo', house_photo: 'House Photo'
   main_nap_photo: 'Main NAP', nap_box_photo: 'New NAP Box', nap_reading_photo: 'NAP Reading', post_photo: 'Post with NAP Box' };
 if (!db.settings.photoOrderFrom) db.settings.photoOrderFrom = Date.now();
 if (!db.settings.repairOrderFrom) db.settings.repairOrderFrom = Date.now();   // repairs joined the photo-order check later
+/* ---- strict cable rules (keep in step with CABLE_* in public/index.html) ----
+   Jobs started before the rules went live keep the old optional repair fields. */
+if (!db.settings.cableRuleFrom) db.settings.cableRuleFrom = Date.now();
+const CABLE_RULE_DEFAULTS = { installation: 15, nap_install: 15, fiber_cut: 10, repair: 5, lateStartMin: 60 };
+const CABLE_LOCK_KEYS = ['cable_used_yn', 'cable_estimate', 'cable_reel', 'cable_reel_name', 'cable_reel_code', 'cable_start', 'cable_start_override', 'cable_start_photo'];
+function cableRules() { return Object.assign({}, CABLE_RULE_DEFAULTS, db.settings.cableRules || {}); }
+const cableNo = (d) => /^No/.test(String((d || {}).cable_used_yn || ''));
+function fieldOnSrv(d, f) { return f.when !== 'cable' || /^Yes/.test(String((d || {}).cable_used_yn || '')); }
+function needsSrv(t, f) { return !!f.req && fieldOnSrv(t.data || {}, f) && !(f.newRule && (t.started || t.created || 0) < db.settings.cableRuleFrom); }
+const photoTime = (d, k) => { const v = d[k]; const n = v && typeof v === 'object' && v.img ? Number(v.time) : NaN; return isFinite(n) && n > 0 ? n : null; };
+/* block: the technician may not complete. flag: completes, but goes on the office's red list. */
+function cableTiming(t) {
+  const d = t.data || {}, out = { block: [], flag: [] };
+  if (cableNo(d) || !((t.started || t.created || 0) >= db.settings.cableRuleFrom)) return out;
+  const r = cableRules(), a = photoTime(d, 'cable_start_photo'), b = photoTime(d, 'cable_end_photo'), arr = photoTime(d, 'arrival_photo');
+  const min = Number(r[t.type === 'repair' ? (t.issueFlow === 'fiber_cut' ? 'fiber_cut' : 'repair') : t.type]) || 0;
+  const mins = (ms) => Math.max(0, Math.round(ms / 60000));
+  if (a && b && min > 0 && b - a < min * 60000)
+    out.block.push('Cable meter-mark photos: the AFTER photo was taken only ' + mins(b - a) + ' min after the BEFORE photo (at least ' + min +
+      ' min is expected). The BEFORE photo must be taken at the reel before any cable is pulled — not at the end of the job. Call the office: only the office can complete this job now.');
+  const late = Number(r.lateStartMin) || 0;
+  if (a && arr && late > 0 && a - arr > late * 60000)
+    out.flag.push('BEFORE cable photo taken ' + mins(a - arr) + ' min after the arrival photo');
+  return out;
+}
+function flagCable(t, msgs, by) {
+  if (!msgs.length) return;
+  t.cableFlag = { at: Date.now(), by: by || '', msg: msgs.join(' · ') };
+  delete t.stockReviewed;
+}
 /* The step lists themselves live in the app (WORKFLOWS / REPAIR_FLOWS in
    public/index.html). The server reads them from there at start, so its checks
    follow every flow — repairs included — without a second copy to keep in step.
@@ -339,7 +369,7 @@ function missingAtCompletion(t) {
   if (flow) {
     const d = t.data || {}, out = [];
     if (t.type === 'modem_pullout' && !t.pppoeUsername) out.push('2. The Modem — PPPoE account in the modem');
-    flow.forEach((st) => st.fields.forEach((f) => { if (f.req && !hasValueSrv(d, f)) out.push(plain(st.title) + ' — ' + plain(f.label)); }));
+    flow.forEach((st) => st.fields.forEach((f) => { if (needsSrv(t, f) && !hasValueSrv(d, f)) out.push(plain(st.title) + ' — ' + plain(f.label)); }));
     return out;
   }
   const list = REQUIRED_AT_COMPLETION[t.type];
@@ -1871,6 +1901,11 @@ const server = http.createServer(async (req, res) => {
       if (!isAdmin) return json(res, 403, { error: 'Admin only' });
       const b = await readBody(req);
       if (Array.isArray(b.plans)) db.settings.plans = b.plans.map(x => String(x).trim()).filter(Boolean);
+      if (b.cableRules && typeof b.cableRules === 'object') {
+        const cr = {};
+        Object.keys(CABLE_RULE_DEFAULTS).forEach(k => { const n = parseInt(b.cableRules[k]); cr[k] = isFinite(n) && n >= 0 ? Math.min(n, 600) : CABLE_RULE_DEFAULTS[k]; });
+        db.settings.cableRules = cr;
+      }
       if (Array.isArray(b.repairIssues)) {
         db.settings.repairIssues = b.repairIssues.map((x, i) => ({
           id: (x && x.id) || 'ri' + i + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
@@ -2417,6 +2452,18 @@ const server = http.createServer(async (req, res) => {
            'cable_discrepancy', 'cable_review', 'connector_shortfall', 'material_shortfall', 'nap_materials_used'].forEach(k => {
             if (prev[k] !== undefined && incoming[k] === undefined) incoming[k] = prev[k];
           });
+          /* The reel and BEFORE reading are fixed once the BEFORE photo is taken and the
+             technician has moved past that step; "Yes, cable used" is fixed as soon as
+             the photo exists. Only the office can change them after that. */
+          if (!isAdmin && prev.cable_start_photo && prev.cable_start_photo.img) {
+            const flow = stepsOf(t);
+            const si = flow ? flow.findIndex((st) => st.fields.some((f) => f.k === 'cable_start_photo')) : -1;
+            const passed = si >= 0 && Math.max(parseInt(prev.step_reached) || 0, t.step || 0) > si;
+            CABLE_LOCK_KEYS.forEach((k) => {
+              if (k !== 'cable_used_yn' && !passed) return;
+              if (prev[k] !== undefined) incoming[k] = prev[k]; else delete incoming[k];
+            });
+          }
           if (isNapJob(t)) napDerive(incoming);
           /* a surveyed box is named in the field, so its billing area waits for the office */
           /* picked from the map: the map's name goes to billing as it is; a typed name (old app) waits for the office */
@@ -2436,7 +2483,9 @@ const server = http.createServer(async (req, res) => {
             return json(res, 409, { code: 'APP_OUTDATED', build: APP_BUILD,
               error: 'The app was updated. It will reload now — then open the job and press Complete Job again.' });
           }
-          const missing = missingAtCompletion(t).concat(photoOrderProblems(t));
+          const timing = cableTiming(t);
+          if (timing.block.length) { flagCable(t, timing.block.map((m) => m.split('. ')[0]), me.name); saveDB(); }
+          const missing = missingAtCompletion(t).concat(photoOrderProblems(t), timing.block);
           if (missing.length) {
             if (b.step !== undefined) t.step = b.step;
             saveDB();
@@ -2458,6 +2507,9 @@ const server = http.createServer(async (req, res) => {
             t.durationText = humanDuration(t.durationMs);
             t.data = t.data || {};
             t.data.auto_remark = 'Completed in ' + t.durationText + ' from the time the technician started work.';
+            const timing = cableTiming(t);
+            const msgs = timing.block.map((m) => m.split('. ')[0]).concat(timing.flag);
+            if (msgs.length && !(t.cableFlag && t.cableFlag.msg === msgs.join(' · '))) flagCable(t, msgs, t.assignedName || me.name);
           } else {
             /* reopened — the old closing figures no longer describe this job */
             delete t.durationMs; delete t.durationText;
@@ -2478,7 +2530,9 @@ const server = http.createServer(async (req, res) => {
               tech.inv = tech.inv || { connectors: 0, cables: [] };
               tech.inv.cables = tech.inv.cables || [];
               let cableUsed = 0;
-              if (t.data && t.data.cable_start !== undefined && t.data.cable_end !== undefined) {
+              if (t.data && cableNo(t.data)) {
+                cableUsed = 0;                                   // "no fiber cable" — leftovers of a reel pick are ignored
+              } else if (t.data && t.data.cable_start !== undefined && t.data.cable_end !== undefined) {
                 cableUsed = (parseFloat(t.data.cable_start) || 0) - (parseFloat(t.data.cable_end) || 0);
                 if (cableUsed < 0) cableUsed = 0;
                 t.data.cable_used = Math.round(cableUsed * 100) / 100;

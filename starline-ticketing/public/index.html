@@ -862,6 +862,22 @@
 
   <div id="teamSettings" class="hidden">
     <div class="card">
+      <div class="sec-head"><div class="sec-title">⏱ Fiber Cable Rules</div></div>
+      <div class="step-desc">The BEFORE meter-mark photo must be taken at the reel before any cable is pulled. If a technician's AFTER photo comes sooner than this after the BEFORE photo (both taken at the end of the job), the technician cannot complete the job and it goes on the red list under Materials. Set a number to 0 to switch that check off.</div>
+      <div class="row2">
+        <div><label>Installation — min. minutes</label><input type="number" min="0" step="1" id="cr_installation"></div>
+        <div><label>NAP install — min. minutes</label><input type="number" min="0" step="1" id="cr_nap_install"></div>
+      </div>
+      <div class="row2">
+        <div><label>Fiber-cut repair — min. minutes</label><input type="number" min="0" step="1" id="cr_fiber_cut"></div>
+        <div><label>Other repairs — min. minutes</label><input type="number" min="0" step="1" id="cr_repair"></div>
+      </div>
+      <label>Flag when the BEFORE photo is more than this many minutes after the arrival photo</label>
+      <input type="number" min="0" step="1" id="cr_lateStartMin">
+      <p class="hint">This one does not block the technician — the job is put on the red list for you to check.</p>
+      <button class="btn btn-primary btn-sm" onclick="saveCableRules()">Save Cable Rules</button>
+    </div>
+    <div class="card">
       <div class="sec-head"><div class="sec-title">🔧 Repair Issue Types</div></div>
       <div class="step-desc">These are the choices the office picks from when logging a repair. Each issue runs its own set of steps on the technician's phone.</div>
       <div id="issueList"></div>
@@ -1282,14 +1298,18 @@ const WORKFLOWS = {
       fields:[
         {k:'issue_found', type:'textarea', label:'Issue Found', req:true, placeholder:'e.g. Fiber cut near pole 3, LOS red on ONU'},
         {k:'reading_before', type:'number', label:'Reading Before Repair (dBm)', step:'0.1', placeholder:'Leave blank if no signal'},
-        {k:'fault_photo', type:'photo', label:'Photo of Fault / Reading', req:true}
+        {k:'fault_photo', type:'photo', label:'Photo of Fault / Reading', req:true},
+        {k:'cable_used_yn', type:'select', label:'Will You Pull Fiber Cable on This Job?', req:true, newRule:true, rerender:true, options:['No — no fiber cable will be used','Yes — I will pull fiber cable']},
+        {k:'cable_reel', type:'reel_select', label:'Cable Type Used (from your stock)', req:true, when:'cable'},
+        {k:'cable_start', type:'number', label:'Cable Meters Left on Reel — BEFORE (m)', req:true, step:'0.1', placeholder:'e.g. 850', when:'cable'},
+        {k:'cable_start_photo', type:'photo', label:'Photo of Cable Showing Meter Mark (Before) — take it NOW, before pulling', req:true, autogps:true, when:'cable'}
       ]},
     { key:'work', title:'3. Repair Work &amp; Materials',
       desc:'Describe the corrective action taken and record all materials consumed.',
       fields:[
         {k:'work_done', type:'textarea', label:'Work Done', req:true},
-        {k:'cable_reel', type:'reel_select', label:'Cable Used (select if cable was replaced)'},
-        {k:'cable_length', type:'number', label:'Cable Used (meters)', step:'1', placeholder:'0 if none'},
+        {k:'cable_end', type:'number', label:'Cable Meters Left on Reel — AFTER (m)', req:true, step:'0.1', cableCalc:true, when:'cable'},
+        {k:'cable_end_photo', type:'photo', label:'Photo of Cable Showing Meter Mark (After)', req:true, autogps:true, when:'cable'},
         {k:'connectors', type:'fic', label:'FIC Connectors Used'},
         {k:'nap_id', type:'text', label:'NAP Box ID (if involved)'},
         {k:'nap_port', type:'text', label:'Port (if changed)'}
@@ -1333,7 +1353,11 @@ const REPAIR_FLOWS = {
         {k:'modem_old_serial', type:'text', label:'Existing Modem Serial Number', req:true, placeholder:'e.g. HWTC12345678'},
         {k:'modem_old_photo', type:'photo', label:'Photo of the Existing Modem', req:true},
         {k:'los_status', type:'select', label:'LOS / Status Light', req:true, options:['Green — normal','Red — LOS (no light)','Blinking red','Off — no power','Other']},
-        {k:'reading_before', type:'number', label:'Optical Reading Before Repair (dBm)', step:'0.1', placeholder:'Leave blank if no signal'}
+        {k:'reading_before', type:'number', label:'Optical Reading Before Repair (dBm)', step:'0.1', placeholder:'Leave blank if no signal'},
+        {k:'cable_used_yn', type:'select', label:'Will You Pull Fiber Cable on This Job?', req:true, newRule:true, rerender:true, options:['No — no fiber cable will be used','Yes — I will pull fiber cable']},
+        {k:'cable_reel', type:'reel_select', label:'Cable Type Used (from your stock)', req:true, when:'cable'},
+        {k:'cable_start', type:'number', label:'Cable Meters Left on Reel — BEFORE (m)', req:true, step:'0.1', placeholder:'e.g. 850', when:'cable'},
+        {k:'cable_start_photo', type:'photo', label:'Photo of Cable Showing Meter Mark (Before) — take it NOW, before pulling', req:true, autogps:true, when:'cable'}
       ]},
     { key:'work', title:'3. Repair or Replacement',
       desc:'Record exactly what you did to the unit. If you swapped it, fill in the details of the replacement modem.',
@@ -1350,6 +1374,8 @@ const REPAIR_FLOWS = {
       fields:[
         {k:'items_used', type:'items_used', label:'Issued Items Used (modem, patch cord, adapter…)'},
         {k:'connectors', type:'fic', label:'FIC Connectors Used'},
+        {k:'cable_end', type:'number', label:'Cable Meters Left on Reel — AFTER (m)', req:true, step:'0.1', cableCalc:true, when:'cable'},
+        {k:'cable_end_photo', type:'photo', label:'Photo of Cable Showing Meter Mark (After)', req:true, autogps:true, when:'cable'},
         {k:'other_materials', type:'textarea', label:'Other Materials'}
       ]},
     { key:'verify', title:'5. Verification',
@@ -1378,15 +1404,19 @@ const REPAIR_FLOWS = {
       fields:[
         {k:'fault_location', type:'select', label:'Where is the Defective Connector?', req:true, options:['At the modem / ONU','At the NAP box port','At the subscriber drop clamp','Mid-span joint','Other']},
         {k:'fault_photo', type:'photo', label:'Photo of the Defective Connector', req:true, autogps:true},
-        {k:'reading_before', type:'number', label:'Reading Before Repair (dBm)', step:'0.1', placeholder:'Leave blank if no signal'}
+        {k:'reading_before', type:'number', label:'Reading Before Repair (dBm)', step:'0.1', placeholder:'Leave blank if no signal'},
+        {k:'cable_used_yn', type:'select', label:'Will You Pull Fiber Cable on This Job?', req:true, newRule:true, rerender:true, options:['No — no fiber cable will be used','Yes — I will pull fiber cable']},
+        {k:'cable_reel', type:'reel_select', label:'Cable Type Used (from your stock)', req:true, when:'cable'},
+        {k:'cable_start', type:'number', label:'Cable Meters Left on Reel — BEFORE (m)', req:true, step:'0.1', placeholder:'e.g. 850', when:'cable'},
+        {k:'cable_start_photo', type:'photo', label:'Photo of Cable Showing Meter Mark (Before) — take it NOW, before pulling', req:true, autogps:true, when:'cable'}
       ]},
     { key:'work', title:'3. Re-terminate the Connector',
       desc:'Fit the new fast connector and photograph the finished termination.',
       fields:[
         {k:'connectors', type:'fic', label:'FIC Connectors Used', req:true, min:1},
         {k:'new_connector_photo', type:'photo', label:'Photo of the New Termination', req:true},
-        {k:'cable_reel', type:'reel_select', label:'Cable Used (only if cable was also replaced)'},
-        {k:'cable_length', type:'number', label:'Cable Used (meters)', step:'1', placeholder:'0 if none'}
+        {k:'cable_end', type:'number', label:'Cable Meters Left on Reel — AFTER (m)', req:true, step:'0.1', cableCalc:true, when:'cable'},
+        {k:'cable_end_photo', type:'photo', label:'Photo of Cable Showing Meter Mark (After)', req:true, autogps:true, when:'cable'}
       ]},
     { key:'materials', title:'4. Materials Used',
       desc:'Record any issued items consumed. They are deducted from your stock when the job is completed.',
@@ -1422,7 +1452,11 @@ const REPAIR_FLOWS = {
         {k:'nap_port', type:'text', label:'Port Number in Use', req:true, placeholder:'e.g. Port 5 of 8'},
         {k:'nap_reading', type:'number', label:'Reading at the NAP Port (dBm)', req:true, step:'0.1'},
         {k:'nap_photo', type:'photo', label:'Photo of the NAP Box Cassette', req:true, autogps:true},
-        {k:'nap_condition', type:'select', label:'What You Found', req:true, options:['Dirty / dusty connector','Loose or unseated patch cord','Bent or pinched fiber','Water inside the box','Faulty port','Splitter problem','Nothing obvious — reading normal at NAP']}
+        {k:'nap_condition', type:'select', label:'What You Found', req:true, options:['Dirty / dusty connector','Loose or unseated patch cord','Bent or pinched fiber','Water inside the box','Faulty port','Splitter problem','Nothing obvious — reading normal at NAP']},
+        {k:'cable_used_yn', type:'select', label:'Will You Pull Fiber Cable on This Job?', req:true, newRule:true, rerender:true, options:['No — no fiber cable will be used','Yes — I will pull fiber cable']},
+        {k:'cable_reel', type:'reel_select', label:'Cable Type Used (from your stock)', req:true, when:'cable'},
+        {k:'cable_start', type:'number', label:'Cable Meters Left on Reel — BEFORE (m)', req:true, step:'0.1', placeholder:'e.g. 850', when:'cable'},
+        {k:'cable_start_photo', type:'photo', label:'Photo of Cable Showing Meter Mark (Before) — take it NOW, before pulling', req:true, autogps:true, when:'cable'}
       ]},
     { key:'work', title:'3. Corrective Action',
       desc:'Fix what you found, then photograph the corrected port.',
@@ -1435,6 +1469,8 @@ const REPAIR_FLOWS = {
       desc:'Record everything consumed. Issued items are deducted from your stock when the job is completed.',
       fields:[
         {k:'connectors', type:'fic', label:'FIC Connectors Used'},
+        {k:'cable_end', type:'number', label:'Cable Meters Left on Reel — AFTER (m)', req:true, step:'0.1', cableCalc:true, when:'cable'},
+        {k:'cable_end_photo', type:'photo', label:'Photo of Cable Showing Meter Mark (After)', req:true, autogps:true, when:'cable'},
         {k:'items_used', type:'items_used', label:'Issued Items Used (patch cord, pigtail…)'},
         {k:'other_materials', type:'textarea', label:'Other Materials'}
       ]},
@@ -1518,7 +1554,11 @@ const REPAIR_FLOWS = {
         {k:'main_nap_reading', type:'number', label:'Reading at the Main NAP (dBm)', req:true, step:'0.1'},
         {k:'main_nap_photo', type:'photo', label:'Photo of the Main NAP', req:true, autogps:true},
         {k:'main_nap_issue', type:'select', label:'Problem Found', req:true, options:['No light from the OLT / backbone','Backbone fiber cut','Broken or faulty splitter','Damaged cassette or enclosure','Water inside the enclosure','Faulty port','Loose or dirty connectors','Other']},
-        {k:'main_nap_port', type:'text', label:'Port / Splitter Involved', placeholder:'e.g. Splitter 2, Port 3 of 8'}
+        {k:'main_nap_port', type:'text', label:'Port / Splitter Involved', placeholder:'e.g. Splitter 2, Port 3 of 8'},
+        {k:'cable_used_yn', type:'select', label:'Will You Pull Fiber Cable on This Job?', req:true, newRule:true, rerender:true, options:['No — no fiber cable will be used','Yes — I will pull fiber cable']},
+        {k:'cable_reel', type:'reel_select', label:'Cable Type Used (from your stock)', req:true, when:'cable'},
+        {k:'cable_start', type:'number', label:'Cable Meters Left on Reel — BEFORE (m)', req:true, step:'0.1', placeholder:'e.g. 850', when:'cable'},
+        {k:'cable_start_photo', type:'photo', label:'Photo of Cable Showing Meter Mark (Before) — take it NOW, before pulling', req:true, autogps:true, when:'cable'}
       ]},
     { key:'work', title:'3. Corrective Action',
       desc:'Describe the repair, note the fiber colour worked on, and photograph the result.',
@@ -1531,8 +1571,8 @@ const REPAIR_FLOWS = {
     { key:'materials', title:'4. Materials Used',
       desc:'Record everything consumed. Cable and issued items are deducted from your stock when the job is completed.',
       fields:[
-        {k:'cable_reel', type:'reel_select', label:'Cable Used (if any was pulled)'},
-        {k:'cable_length', type:'number', label:'Cable Used (meters)', step:'1', placeholder:'0 if none'},
+        {k:'cable_end', type:'number', label:'Cable Meters Left on Reel — AFTER (m)', req:true, step:'0.1', cableCalc:true, when:'cable'},
+        {k:'cable_end_photo', type:'photo', label:'Photo of Cable Showing Meter Mark (After)', req:true, autogps:true, when:'cable'},
         {k:'connectors', type:'fic', label:'FIC Connectors Used'},
         {k:'items_used', type:'items_used', label:'Issued Items Used (splitter, pigtail, enclosure…)'},
         {k:'other_materials', type:'textarea', label:'Other Materials'}
@@ -1730,7 +1770,7 @@ const NAV = {
 let currentTab = 'dash';
 /* Completed jobs whose cable or stock did not add up and the office has not reviewed yet. */
 function stockDiscrepancies(){
-  return tickets.filter(t=>t.status==='completed' && t.needsStockReview && !t.stockReviewed);
+  return tickets.filter(t=>!t.stockReviewed && ((t.status==='completed' && t.needsStockReview) || t.cableFlag));
 }
 async function markStockReviewed(id){
   const t = tickets.find(x=>x.id===id); if(!t) return;
@@ -1975,7 +2015,53 @@ function setDashStatus(s){
   dashStatus = (dashStatus===s) ? '' : s;   // tap again to clear
   go('tickets');
 }
-function stepComplete(t, step){ return step.fields.every(f => !f.req || hasValue(t, f)); }
+/* ---- strict cable rules ----
+   Fiber cable is recorded AT THE REEL, while the job happens: reel + BEFORE reading +
+   meter-mark photo before any cable is pulled, AFTER reading + photo when it is done.
+   - every repair asks "Will you pull fiber cable?" up front; Yes makes the reel,
+     both readings and both photos required (no more bare "meters used" box)
+   - the Yes and the BEFORE figures lock once the BEFORE photo is taken and the
+     technician moves on; only the office can correct them
+   - the server refuses a technician's completion when the AFTER photo comes too
+     soon after the BEFORE photo (both taken at the end of the job) and puts the
+     job on the office's red list */
+const CABLE_LOCK_KEYS = ['cable_used_yn','cable_estimate','cable_reel','cable_start'];
+const CABLE_RULE_DEFAULTS = { installation:15, nap_install:15, fiber_cut:10, repair:5, lateStartMin:60 };
+function cableRulesC(){ return Object.assign({}, CABLE_RULE_DEFAULTS, (SETTINGS && SETTINGS.cableRules) || {}); }
+function cableGapMin(t){ const r = cableRulesC(); return Number(r[t.type==='repair' ? (t.issueFlow==='fiber_cut'?'fiber_cut':'repair') : t.type]) || 0; }
+function cableSaysYes(t){ return /^Yes/.test(String((t.data||{}).cable_used_yn||'')); }
+function fieldOn(t, f){ return f.when!=='cable' || cableSaysYes(t); }
+function oldForCableRule(t){ const from = SETTINGS && SETTINGS.cableRuleFrom; return !!from && (t.started||t.created||0) < from; }
+function needs(t, f){ return !!f.req && fieldOn(t, f) && !(f.newRule && oldForCableRule(t)); }
+function cableLocked(t, k){
+  if(!t || (USER && USER.role==='admin') || !CABLE_LOCK_KEYS.includes(k)) return false;
+  const d = t.data || {};
+  if(!(d.cable_start_photo && d.cable_start_photo.img)) return false;
+  if(k==='cable_used_yn') return true;                    // a recorded cable job cannot become "no cable"
+  const si = getWorkflow(t).findIndex(st=>st.fields.some(f=>f.k==='cable_start_photo'));
+  return si>=0 && stepReached(t) > si;
+}
+/* renderField plus the cable rules: hidden when not used, locked once recorded */
+function fieldHtml(t, f){
+  if(!fieldOn(t, f)) return '';
+  let h = renderField(t, f);
+  if(cableLocked(t, f.k)){
+    h = h.replace(/<(input|select|textarea)\b/g, '<$1 disabled').replace(/<button\b/g, '<button disabled')
+      + '<p class="hint" style="color:#92400e">🔒 Locked — recorded with the BEFORE photo at the start of the job. Only the office can correct it.</p>';
+  }
+  if(f.k==='cable_start_photo' && !(t.data.cable_start_photo && t.data.cable_start_photo.img) && !(USER && USER.role==='admin')){
+    const g = cableGapMin(t);
+    h = `<div class="gps-out" style="background:#fef3c7;border-color:#fcd34d;color:#92400e;margin-top:10px">⏱ <b>Take this photo at the reel NOW, before you pull any cable.</b>`
+      + (g ? ` The AFTER photo must be at least <b>${g} minutes</b> later — if both are taken at the end of the job, you will not be able to complete it and the office will be notified.` : '')
+      + `</div>` + h;
+  }
+  return h;
+}
+function rerenderStep(){
+  const t = byId(currentId); if(!t) return;
+  collectStep(); persist(t); renderTicket();
+}
+function stepComplete(t, step){ return step.fields.every(f => !needs(t, f) || hasValue(t, f)); }
 function hasValue(t, f){
   const v = t.data[f.k];
   if(v==null || v==='') return false;
@@ -2520,7 +2606,7 @@ function renderTicket(){
     <div class="card">
       <div class="step-title">${s.title}</div>
       <div class="step-desc">${s.desc}</div>
-      ${s.fields.map(f=>renderField(t,f)).join('')}
+      ${s.fields.map(f=>fieldHtml(t,f)).join('')}
       <div class="wizard-btns">
         ${t.step>0?'<button class="btn btn-ghost" onclick="gotoStep('+(t.step-1)+')">‹ Back</button>':''}
         ${!isLast
@@ -2587,11 +2673,11 @@ function nextStep(){
   const t = byId(currentId);
   collectStep();
   const s = getWorkflow(t)[t.step];
-  let missing = s.fields.filter(f=>f.req && !hasValue(t,f)).map(f=>f.label);
+  let missing = s.fields.filter(f=>needs(t,f) && !hasValue(t,f)).map(f=>f.label);
   if(s.fields.some(f=>f.type==='nap_picker') && !t.data.nap_port_id && !t.data.nap_manual
-     && s.fields.some(f=>f.mapLocked && f.req && !hasValue(t,f))){
+     && s.fields.some(f=>f.mapLocked && needs(t,f) && !hasValue(t,f))){
     missing = ['Tap the NAP box on the map and choose the port you used']
-      .concat(s.fields.filter(f=>f.req && !f.mapLocked && !hasValue(t,f)).map(f=>f.label));
+      .concat(s.fields.filter(f=>needs(t,f) && !f.mapLocked && !hasValue(t,f)).map(f=>f.label));
   }
   if(missing.length){ alert('Required before continuing:\n• '+missing.join('\n• ')); persist(t); renderTicket(); return; }
   const strayArea = badArea(t, s);
@@ -2606,10 +2692,10 @@ function nextStep(){
        !confirm('The system has '+reel.meters+' m on reel '+(reel.code||'')+', but you read '+st+' m.\n\n'+
                 Math.round((reel.meters-st)*100)/100+' m will be reported to the office as a discrepancy. Your meter-mark photo is the proof.\n\nContinue?')){ renderTicket(); return; }
   }
-  if(s.key==='materials' && t.type==='installation'){
+  if(s.fields.some(f=>f.k==='cable_end' && fieldOn(t,f))){
     const start = parseFloat(t.data.cable_start), end = parseFloat(t.data.cable_end);
     if(!isNaN(start) && !isNaN(end)){
-      if(end > start){ alert('Cable meters left AFTER lining ('+end+' m) cannot be more than BEFORE lining ('+start+' m). Please re-check the reel reading.'); renderTicket(); return; }
+      if(end > start){ alert('Cable meters left AFTER ('+end+' m) cannot be more than BEFORE ('+start+' m). Please re-check the reel reading.'); renderTicket(); return; }
       t.data.cable_used = Math.round((start-end)*100)/100;
     }
   }
@@ -2632,6 +2718,7 @@ function collectStep(){
   if(!s) return;
   s.fields.forEach(f=>{
     if(f.type==='photo'||f.type==='signature'||f.type==='nap_picker'||f.type==='feeder_picker'||f.type==='pppoe_link'||f.type==='map_nap') return;
+    if(!fieldOn(t,f) || cableLocked(t,f.k)) return;     // hidden, or recorded and locked
     if(f.type==='gps'){
       const lat=document.getElementById('f_'+f.k+'_lat'), lng=document.getElementById('f_'+f.k+'_lng');
       if(lat&&lng&&lat.value&&lng.value){
@@ -2681,7 +2768,7 @@ function finishTicket(){
   const missing = [];
   /* Jobs that were already past the cable step when the estimate field was added do not need it. */
   const optionalNow = f => f.k==='cable_estimate' && t.data.cable_start!==undefined && t.data.cable_start!=='';
-  steps.forEach(s=>s.fields.forEach(f=>{ if(f.req&&!optionalNow(f)&&!hasValue(t,f)) missing.push(s.title.replace(/&amp;/g,'&')+': '+f.label); }));
+  steps.forEach(s=>s.fields.forEach(f=>{ if(needs(t,f)&&!optionalNow(f)&&!hasValue(t,f)) missing.push(s.title.replace(/&amp;/g,'&')+': '+f.label); }));
   if(missing.length){ alert('Still missing:\n• '+missing.join('\n• ')); renderTicket(); return; }
   /* Last gate before the job closes and the push fires. */
   for(const s of steps){ const bad = badArea(t, s); if(bad){ alert(bad); renderTicket(); return; } }
@@ -2763,7 +2850,7 @@ function renderField(t,f){
     return `<div class="nap-manual" style="${show?'':'display:none'}">${locked}</div>`;
   }
   let v = t.data[f.k];
-  const reqMark = f.req?' <span class="req">*</span>':'';
+  const reqMark = needs(t,f)?' <span class="req">*</span>':'';
   if(f.type==='fic'){
     const d = t.data, held = ficParts(USER && USER.role==='tech' ? USER.inv : null);
     const old = d.connectors_blue===undefined && d.connectors_green===undefined && d.connectors;
@@ -2967,7 +3054,7 @@ function renderField(t,f){
       }
     }
     return `<label>${f.label}${reqMark}</label>
-      <select id="f_${f.k}" ${f.napStock?`onchange="napStockHint('${f.k}')"`:''}>
+      <select id="f_${f.k}" ${f.napStock?`onchange="napStockHint('${f.k}')"`:(f.rerender?'onchange="rerenderStep()"':'')}>
         <option value="">— select —</option>
         ${(f.options||[]).map(o=>`<option value="${esc(o)}" ${o===v?'selected':''}>${esc(o)}</option>`).join('')}
       </select>
@@ -3917,7 +4004,7 @@ function cableCalcText(t, endOverride){
   const start = parseFloat(t.data.cable_start);
   const endEl = document.getElementById('f_cable_end');
   const end = endOverride!==undefined ? endOverride : parseFloat(endEl ? endEl.value : t.data.cable_end);
-  if(isNaN(start)) return '⚠ Starting meter was not recorded in Step 3 — go back and fill it in.';
+  if(isNaN(start)) return '⚠ The BEFORE reading was not recorded — go back to the Starting Meter step and fill it in.';
   if(isNaN(end)) return `Reel before lining: ${start} m — enter the meters left to auto-compute cable used.`;
   const used = Math.round((start-end)*100)/100;
   if(used < 0) return `✖ Meters left (${end} m) cannot be MORE than before lining (${start} m). Check the reading.`;
@@ -5084,7 +5171,8 @@ function renderReels(){
   const disc = stockDiscrepancies();
   const discHtml = disc.map(t=>{
     const d = t.data||{};
-    const what = d.cable_discrepancy ? `reel ${esc(d.cable_reel_code||'')} was ${d.cable_discrepancy} m short before the job (system ${d.cable_start_system} m, technician read ${d.cable_start} m)`
+    const what = t.cableFlag ? `⏱ cable procedure not followed — ${esc(t.cableFlag.msg||'')}${t.status!=='completed'?' (the technician could not complete the job; complete it from the office after checking)':''}`
+      : d.cable_discrepancy ? `reel ${esc(d.cable_reel_code||'')} was ${d.cable_discrepancy} m short before the job (system ${d.cable_start_system} m, technician read ${d.cable_start} m)`
       : d.cable_shortfall ? `the job used ${d.cable_shortfall} m more than reel ${esc(d.cable_reel_code||'')} held`
       : d.connector_shortfall ? `${d.connector_shortfall} connector(s) more than the technician held`
       : d.material_shortfall ? `used ${esc([].concat(d.material_shortfall).join(', '))} but had none issued` : 'stock did not add up';
@@ -6096,7 +6184,7 @@ function renderTeam(){
   document.getElementById('teamAccounts').classList.toggle('hidden', teamTab!=='accounts');
   document.getElementById('teamSettings').classList.toggle('hidden', teamTab!=='settings');
   if(teamTab==='accounts') renderUsers();
-  else { renderPlans(); renderIssues(); }
+  else { renderPlans(); renderIssues(); renderCableRules(); }
 }
 const FLOW_NAMES = {
   generic:'Standard repair steps',
@@ -6106,6 +6194,16 @@ const FLOW_NAMES = {
   fiber_cut:'Fiber cut steps',
   main_nap:'Main NAP steps'
 };
+function renderCableRules(){
+  const r = cableRulesC();
+  Object.keys(CABLE_RULE_DEFAULTS).forEach(k=>{ const el = document.getElementById('cr_'+k); if(el) el.value = r[k]; });
+}
+async function saveCableRules(){
+  const cableRules = {};
+  Object.keys(CABLE_RULE_DEFAULTS).forEach(k=>{ const el = document.getElementById('cr_'+k); cableRules[k] = Math.max(0, parseInt(el && el.value) || 0); });
+  try{ SETTINGS = (await api('/api/settings','PUT',{cableRules})).settings; renderCableRules(); alert('Cable rules saved.'); }
+  catch(e){ alert(e.message); }
+}
 function renderIssues(){
   const el = document.getElementById('issueList');
   const issues = SETTINGS.repairIssues || [];
